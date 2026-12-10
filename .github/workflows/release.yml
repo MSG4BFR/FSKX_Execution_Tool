@@ -44,8 +44,20 @@ jobs:
           name: dist
           path: dist/
 
-  publish:
+  # The check the branch rule requires (same name as in our other repos). It runs even when the package job
+  # fails (a skipped required check would count as passed) and fails unless that job succeeded.
+  verify:
     needs: package
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: The package must have been built
+        env:
+          RESULT: ${{ needs.package.result }}
+        run: test "$RESULT" = "success"
+
+  publish:
+    needs: verify
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
