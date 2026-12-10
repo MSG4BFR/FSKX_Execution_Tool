@@ -1,0 +1,67 @@
+name: Publish download package
+
+# On every push to main: zip the repository and attach it, with index.json, to the rolling release "latest".
+# The "Execution Tool" page of the FSKX platform lets a curator publish exactly these two files (download URL:
+# .../releases/download/latest/index.json). git archive keeps the executable bit of run.sh and the macOS app.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the zip and index.json
+        run: |
+          set -euo pipefail
+          mkdir dist
+          git archive --format=zip --prefix=FSKX_Execution_Tool/ -o dist/fskx-execution-tool.zip HEAD -- . ':!.github'
+          python3 - <<'PY'
+          import hashlib, json, subprocess
+          data = open("dist/fskx-execution-tool.zip", "rb").read()
+          git = lambda *a: subprocess.check_output(["git", "log", "-1", *a], text=True).strip()
+          index = {"schemaVersion": 1, "commit": git("--format=%H"), "date": git("--format=%cs"),
+                   "file": "fskx-execution-tool.zip", "sizeBytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+          with open("dist/index.json", "w") as f:
+              json.dump(index, f, indent=2)
+          PY
+      - name: The launchers are in the zip and run.sh is executable
+        run: |
+          set -euo pipefail
+          mkdir unpacked && unzip -q dist/fskx-execution-tool.zip -d unpacked
+          test -x unpacked/FSKX_Execution_Tool/run.sh
+          test -f unpacked/FSKX_Execution_Tool/run.bat
+          test -x "unpacked/FSKX_Execution_Tool/FSKX Runner.app/Contents/MacOS/FSKX Runner"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: package
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Update the rolling release "latest"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          short="$(echo "$GITHUB_SHA" | cut -c1-7)"
+          gh release delete latest --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+          gh release create latest dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Latest download package ($short)" \
+            --notes "Built from commit $GITHUB_SHA. The FSKX platform's Execution Tool page publishes these files."
