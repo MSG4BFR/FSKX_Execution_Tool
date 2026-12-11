@@ -1,0 +1,9 @@
+# Packages the test scripts in this folder run with (CI: .github/workflows/pr-check.yml).
+# The tool itself does NOT install from this file: the Docker image installs its own Python
+# packages with micromamba (see Dockerfile), and each model gets its own environment.
+# Renovate keeps these versions current; a new version is only merged when all tests pass.
+flask==3.1.3
+requests==2.34.2
+pypdf==7.3.1
+pandas==3.1.2
+matplotlib==3.11.2

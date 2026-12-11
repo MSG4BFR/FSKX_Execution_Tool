@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir dist
-          git archive --format=zip --prefix=FSKX_Execution_Tool/ -o dist/fskx-execution-tool.zip HEAD -- . ':!.github'
+          git archive --format=zip --prefix=FSKX_Execution_Tool/ -o dist/fskx-execution-tool.zip HEAD -- . ':!.github' ':!renovate.json'
           python3 - <<'PY'
           import hashlib, json, subprocess
           data = open("dist/fskx-execution-tool.zip", "rb").read()

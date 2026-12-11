@@ -9,7 +9,7 @@
 # This keeps the image generic: no model-specific dependencies are baked in, so it
 # works for any R or Python FSKX model, not just the bundled examples.
 
-FROM mambaorg/micromamba:1.5.10
+FROM mambaorg/micromamba:1.5.10@sha256:e3797091302382ea841498bc93a7b0a50f7c1448333d5e946d2d1608d0c5f43d
 
 # Base env: the web server + HTTP client (for the repository and the Claude/local API).
 # pypdf lets the chat feature extract a paper's text for local models, which (unlike

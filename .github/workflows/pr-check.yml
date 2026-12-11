@@ -1,0 +1,55 @@
+name: PR check (tests + image build)
+
+# Runs on every pull request (including Renovate's update PRs), so a change is only merged when the tests
+# pass and the Docker image still builds. Pushes nothing.
+#
+# tests: every script in tests/ runs with the packages of tests/requirements.txt (the tests need pandas and
+#        matplotlib, which the image's base environment does not have: the image installs the model packages
+#        per model at run time). Python version = the one in the Dockerfile.
+# build: builds the image like the launchers do (micromamba base, Docker CLI download).
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install the test packages
+        run: pip install -r tests/requirements.txt
+
+      - name: Python tests (every tests/test_*.py)
+        run: |
+          fail=0
+          for t in tests/test_*.py; do
+            echo "::group::$t"
+            python "$t" || { echo "::error::$t failed"; fail=1; }
+            echo "::endgroup::"
+          done
+          exit $fail
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: JavaScript test
+        run: node --test tests/test_pipeline_import_ui.js
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build image (not pushed)
+        run: docker build -t pr-check:${{ github.sha }} .
