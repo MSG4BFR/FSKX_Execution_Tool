@@ -14,9 +14,9 @@
         <a href="{{ url_for('index') }}">← All models</a>
         <a href="{{ url_for('runs_page', fskx=info.fskx) }}">🕘 Run history</a>
         <form method="post" action="{{ url_for('cleanup_model_route') }}" class="nav-form"
-              onsubmit="return confirm('Remove this model’s cached environment, image and stored run results? The environment rebuilds on the next run.')">
+              onsubmit="return confirm('Remove this model’s cached environment, image, stored run results and saved chats? The environment rebuilds on the next run.')">
           <input type="hidden" name="fskx" value="{{ info.fskx }}">
-          <button type="submit" class="linkbtn danger" title="Delete this model’s cached environment, AI image and stored run results">🗑 Remove environment</button>
+          <button type="submit" class="linkbtn danger" title="Delete this model’s cached environment, AI image, stored run results and saved chats">🗑 Remove environment</button>
         </form>
       </nav>
     </header>
@@ -65,8 +65,10 @@
       </fieldset>
       {% endif %}
 
+      <div id="keyWarning" class="warnbox" role="alert" hidden></div>
       <button class="btn" type="submit">Run model</button>
     </form>
+    <script src="{{ url_for('static', filename='secret_input.js') }}"></script>
     {% endif %}
 
     {% set fskx = info.fskx %}

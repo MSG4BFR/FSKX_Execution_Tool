@@ -50,6 +50,11 @@ header.top h1 { font-size: 22px; margin: 0; }
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .field input:focus { outline: none; border-color: var(--accent); }
+input.secret { -webkit-text-security: disc; }
+input.secret::placeholder { -webkit-text-security: none; }
+input.secret.missing { border-color: var(--warn); }
+.warnbox { border: 1px solid var(--warn); color: var(--warn); border-radius: 8px;
+  padding: 10px 12px; margin: 10px 0; font-size: 14px; }
 .unit { color: var(--muted); font-weight: 400; font-size: 12.5px; }
 fieldset { border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin: 0 0 18px; }
 legend { padding: 0 8px; color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: .04em; }

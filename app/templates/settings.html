@@ -46,8 +46,10 @@
         <div class="field">
           <label for="api_key">Anthropic API key</label>
           <div class="meta">Starts with <code>sk-ant-</code>. Get one at console.anthropic.com.</div>
-          <input type="password" id="api_key" name="api_key"
-                 value="{{ settings.api_key }}" placeholder="sk-ant-…" spellcheck="false">
+          <input type="text" class="secret" id="api_key" name="api_key"
+                 autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"
+                 data-1p-ignore data-lpignore="true"
+                 value="{{ settings.api_key }}" placeholder="sk-ant-…">
         </div>
         <div class="field">
           <label for="model_id">Model</label>
@@ -102,5 +104,6 @@
       </div>
     </div>
   </div>
+  <script src="{{ url_for('static', filename='secret_input.js') }}"></script>
 </body>
 </html>

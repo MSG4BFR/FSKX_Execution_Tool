@@ -46,7 +46,9 @@
       </tr>
       {% endfor %}
     </table>
-    <p class="note" style="margin-top:-16px">Highlighted rows differ between runs.</p>
+    <p class="note" style="margin-top:-16px">Highlighted rows differ between runs.
+      {% if masked %}
+      🔒 ******** rows are keys or passwords: they are not saved, so they can't be compared.{% endif %}</p>
     {% else %}
     <p class="note">No recorded parameters for these runs.</p>
     {% endif %}

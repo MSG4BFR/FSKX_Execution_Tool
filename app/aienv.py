@@ -21,6 +21,7 @@ import tempfile
 import requests
 
 import depresolve
+import secret_mask
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
@@ -319,9 +320,20 @@ def _complete_openai(cfg, system, messages, max_tokens, timeout):
         raise RuntimeError(f"Unexpected response from local model: {str(data)[:300]}")
 
 
+def _redact_content(content):
+    if isinstance(content, str):
+        return secret_mask.redact_text(content)
+    return [dict(b, text=secret_mask.redact_text(b.get("text", "")))
+            if b.get("type") == "text" else b for b in content or []]
+
+
 def complete(cfg, system, messages, max_tokens, timeout=180):
     """Provider-agnostic completion. `messages` uses Anthropic-style content (str or
-    text blocks); non-text blocks are dropped for the local provider."""
+    text blocks); non-text blocks are dropped for the local provider.
+
+    Every AI feature goes through here, so credentials are redacted here."""
+    system = secret_mask.redact_text(system)
+    messages = [dict(m, content=_redact_content(m.get("content"))) for m in messages]
     if cfg["provider"] == "local":
         return _complete_openai(cfg, system, messages, max_tokens, timeout)
     return _complete_anthropic(cfg, system, messages, max_tokens, timeout)
@@ -568,7 +580,8 @@ def _gather_model_context(model_dir):
 
     meta = os.path.join(model_dir, "metaData.json")
     if os.path.exists(meta):
-        parts.append("metaData.json:\n" + _read_clip(meta, 6000))
+        text = secret_mask.clean_metadata(_read_clip(meta, 1024 * 1024))
+        parts.append("metaData.json:\n" + text[:6000])
 
     # README — declared role first, then common filenames.
     readme_path = None

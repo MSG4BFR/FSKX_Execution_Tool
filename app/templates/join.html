@@ -148,6 +148,18 @@
     .gport.out { padding-right:14px; }
     .gport.in.bound .gdot { background:var(--good); box-shadow:0 0 0 2px rgba(76,208,122,.3); }
     .gdot:hover { transform:scale(1.35); }
+    .gport.locked .gdot { visibility:hidden; }
+    .gkey { display:block; width:100%; text-align:left; cursor:pointer; background:none; border:none;
+      border-top:1px solid var(--warn); color:var(--warn); font:inherit; font-size:.72rem; padding:5px 10px; }
+    #keyPanel button { margin-left:8px; }
+    #keyBox { border:1px solid var(--warn); border-radius:10px; padding:12px 14px; margin:10px 0; }
+    #keyBox.complete { border-color:var(--border); }
+    #keyTitle { color:var(--warn); } #keyBox.complete #keyTitle { color:var(--good); }
+    .keyrow { display:grid; grid-template-columns:minmax(160px,1fr) minmax(220px,2fr) 90px;
+      gap:10px; align-items:center; margin-top:8px; font-size:.85rem; }
+    .keyrow input { width:100%; box-sizing:border-box; padding:8px 10px; background:var(--panel2);
+      color:var(--text); border:1px solid var(--border); border-radius:8px; }
+    .keyrow input.missing { border-color:var(--warn); }
     .gport.droptarget .gdot { transform:scale(1.5); box-shadow:0 0 0 4px rgba(79,157,255,.5); }
     .gp-none { font-size:.7rem; color:var(--muted); padding:2px 12px; font-style:italic; }
     .gmore { font-size:.7rem; color:var(--accent); cursor:pointer; padding:2px 12px; user-select:none; }
@@ -325,12 +337,28 @@
       </div>
     </section>
 
+    <!-- KEYS still needed for a run; typed here so nobody has to hunt for the field -->
+    <div id="keyPanel" hidden>
+      <div id="wireNotice" class="warnbox" role="alert" hidden>
+        ⚠ A connection to a key or password was removed: they can’t be connected. Enter the value
+        for each step here instead.
+        <button type="button" class="btn secondary" onclick="removedSecretWires=false; updateKeyNotice()">OK</button>
+      </div>
+      <div id="keyBox">
+        <strong id="keyTitle"></strong>
+        <div class="hint">Keys and passwords are never saved and can’t be connected: enter them here
+          for each step before you run.</div>
+        <div id="keyRows"></div>
+      </div>
+    </div>
+
     <!-- SHARED -->
     <section>
       <details id="sharedDetails">
         <summary><strong>2 · Shared constants</strong> <span class="hint">(optional —
           one value fed to one or more inputs, no run-order dependency)</span></summary>
         <div style="margin-top:10px">
+          <p class="hint secretHint" hidden>🔒 Keys and passwords can’t be shared constants. Paste them into each model’s own field (Advanced editor).</p>
           <button class="btn secondary" type="button" onclick="addShared()">+ Add constant</button>
           <div id="shared" style="margin-top:10px"></div>
         </div>
@@ -357,6 +385,7 @@
           <p class="hint" id="nodesEmpty">No nodes yet.</p>
 
           <h2 style="font-size:.95rem;margin-top:18px">Connections (table)</h2>
+          <p class="hint secretHint" hidden>🔒 Keys and passwords aren’t listed: they can’t be connected. Paste them into each model’s own field above.</p>
           <button class="btn secondary" type="button" onclick="addEdge()">+ Add connection</button>
           <div id="edges" style="margin-top:10px"></div>
         </div>
@@ -372,6 +401,7 @@
     </section>
   </div>
 
+<script src="{{ url_for('static', filename='secret_input.js') }}"></script>
 <script>
 const MODELS = {{ models|tojson }};
 let nodes = [], edges = [], shared = [], seq = 0;
@@ -388,9 +418,35 @@ let draftId = null;   // stable id for the unsaved scratch workflow (this browse
 let nodeStateTimer = null;
 
 // ---- working-draft persistence (this browser) ----
+// Credentials stay in memory only: they are never written to localStorage, and they can't
+// be wired (neither by a connection nor by a shared constant).
+function looksSecret(v){
+  return /(^|[^A-Za-z0-9_-])(sk-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{30,}|hf_[A-Za-z0-9]{30,}|gh[pousr]_[A-Za-z0-9]{30,})/.test(String(v));
+}
+function isSecretParam(nodeId, paramId){
+  const n = nodes.find(x=>x.id===nodeId);
+  return !!(n && (n.params||[]).some(p=>p.id===paramId && p.secret));
+}
+let removedSecretWires = false;
+function dropSecretWires(){
+  const e = edges.filter(e=>!isSecretParam(e.src_node,e.src_param) && !isSecretParam(e.tgt_node,e.tgt_param));
+  const s = shared.filter(s=>!isSecretParam(s.node,s.param));
+  if(e.length!==edges.length || s.length!==shared.length){
+    edges = e; shared = s; selectedEdge = null;
+    removedSecretWires = true;
+  }
+}
+function withoutSecrets(n){
+  const values = Object.assign({}, n.values||{});
+  (n.fields||[]).forEach(f=>{ if(f.secret) delete values[f.id]; });
+  Object.keys(values).forEach(k=>{ if(looksSecret(values[k])) delete values[k]; });
+  return Object.assign({}, n, {values});
+}
 function saveState(){
   try { localStorage.setItem('fskx_join',
-        JSON.stringify({nodes, edges, shared, seq, currentId, currentName,
+        JSON.stringify({nodes: nodes.map(withoutSecrets), edges,
+                        shared: shared.map(s=>looksSecret(s.value)?Object.assign({},s,{value:''}):s),
+                        seq, currentId, currentName,
                         view:{zoom, panX, panY}})); } catch(e){}
   scheduleNodeStateRefresh();  // config/wiring may have changed → refresh stale/clean badges
 }
@@ -411,7 +467,7 @@ function clearAll(){
   document.getElementById('pipeName').value='';
   renderAll();
 }
-function renderAll(){ computeOrder(); renderCanvas(); renderNodes(); renderEdges(); renderShared();
+function renderAll(){ dropSecretWires(); computeOrder(); renderCanvas(); renderNodes(); renderEdges(); renderShared();
   renderEdgePanel(); updateCurrentLabel(); saveState(); }
 function updateCurrentLabel(){
   const el = document.getElementById('currentLabel');
@@ -422,7 +478,7 @@ function updateCurrentLabel(){
 
 // ---- saved (server-side) pipelines ----
 function flash(msg){ const m=document.getElementById('saveMsg'); if(m){ m.textContent=msg;
-  setTimeout(()=>{ if(m.textContent===msg) m.textContent=''; }, 4000); } }
+  setTimeout(()=>{ if(m.textContent===msg) m.textContent=''; }, Math.max(4000, msg.length*80)); } }
 function refreshSaved(sel){
   fetch('/api/pipelines').then(r=>r.json()).then(list=>{
     const s = document.getElementById('savedPick');
@@ -441,7 +497,7 @@ function savePipeline(asNew){
       if(d.error){ flash('✕ '+d.error); return; }
       currentId=d.id; currentName=d.name; saveState(); updateCurrentLabel();
       refreshSaved(d.id); refreshNodeState();  // badges now read under the saved id
-      flash('💾 Saved “'+d.name+'”.');
+      flash('💾 Saved “'+d.name+'”.' + keyReminder());
     });
 }
 function loadPipeline(){
@@ -542,6 +598,7 @@ function deletePipeline(){
 function exportPipeline(withResults){
   if(!currentId){ flash('Save the pipeline first, then export.'); return false; }
   window.location = '/api/pipelines/'+currentId+'/export' + (withResults ? '?results=1' : '');
+  if(keyReminder()) flash('Exporting.' + keyReminder());
   return false;
 }
 function importPipeline(input){
@@ -714,12 +771,14 @@ function renderCanvas(){
       const vi = visiblePorts(n, ins, 'in'), vo = visiblePorts(n, outs, 'out');
       const portRow = (p,dir)=>{
         const bound = dir==='in' && bm[n.id+':'+p.id];
-        const tip = `${p.dataType||'?'}${p.unit&&p.unit!=='[]'?(' · '+p.unit):''} · ${p.classification||''}`;
+        const tip = p.secret ? 'Credential: can’t be connected. Enter it in this model’s own field.'
+          : `${p.dataType||'?'}${p.unit&&p.unit!=='[]'?(' · '+p.unit):''} · ${p.classification||''}`;
+        const locked = p.secret ? 'locked' : '', label = (p.secret?'🔒 ':'') + (p.name||p.id);
         return dir==='in'
-          ? `<div class="gport in ${bound?'bound':''}" data-port="${n.id}|${p.id}|in" title="${tip}">
-               <span class="gdot"></span><span class="gpl">${p.name||p.id}</span></div>`
-          : `<div class="gport out" data-port="${n.id}|${p.id}|out" title="${tip}">
-               <span class="gpl">${p.name||p.id}</span><span class="gdot"></span></div>`;
+          ? `<div class="gport in ${bound?'bound':''} ${locked}" data-port="${n.id}|${p.id}|in" title="${tip}">
+               <span class="gdot"></span><span class="gpl">${label}</span></div>`
+          : `<div class="gport out ${locked}" data-port="${n.id}|${p.id}|out" title="${tip}">
+               <span class="gpl">${label}</span><span class="gdot"></span></div>`;
       };
       const moreBtn = (v,col,label)=> v.hidden>0
         ? `<div class="gmore" onclick="toggleExpand('${n.id}','${col}')">+ ${v.hidden} more…</div>`
@@ -779,6 +838,7 @@ function renderCanvas(){
   });
   applyTransform();
   paintNodes();
+  updateKeyNotice();
 }
 function list_len(n,col){ if(!n.params) return 0;
   return n.params.filter(p=> col==='in' ? isInput(p) : !isInput(p)).length; }
@@ -902,7 +962,8 @@ function beginConnect(e, nodeId, paramId, dir){
   const temp = document.createElementNS('http://www.w3.org/2000/svg','path');
   temp.setAttribute('class','wire sel'); svg.appendChild(temp);
   let hovered = null;
-  function validTarget(n2, d2){ return d2==='in' && n2!==nodeId && !reachable(n2, nodeId); }
+  function validTarget(n2, d2, p2){
+    return d2==='in' && n2!==nodeId && !reachable(n2, nodeId) && !isSecretParam(n2, p2); }
   function mv(ev){
     const p = worldPoint(ev.clientX, ev.clientY);
     temp.setAttribute('d', bez(start, p));
@@ -918,8 +979,8 @@ function beginConnect(e, nodeId, paramId, dir){
     const port = el && el.closest ? el.closest('.gport') : null;
     if(hovered && hovered!==port) hovered.classList.remove('droptarget');
     if(port){
-      const [n2,,d2] = port.dataset.port.split('|');
-      if(validTarget(n2,d2)){ port.classList.add('droptarget'); hovered=port; }
+      const [n2,p2,d2] = port.dataset.port.split('|');
+      if(validTarget(n2,d2,p2)){ port.classList.add('droptarget'); hovered=port; }
       else hovered=null;
     } else hovered=null;
   }
@@ -933,7 +994,8 @@ function beginConnect(e, nodeId, paramId, dir){
     if(port){
       const [n2,p2,d2] = port.dataset.port.split('|');
       if(d2==='in' && n2!==nodeId){
-        if(reachable(n2, nodeId)) toast('Can’t connect: that would create a loop (not supported yet).');
+        if(isSecretParam(n2, p2)) toast('Credentials can’t be connected. Enter it in that model’s own field.');
+        else if(reachable(n2, nodeId)) toast('Can’t connect: that would create a loop (not supported yet).');
         else addCanvasEdge(nodeId, paramId, n2, p2);
       }
     }
@@ -954,7 +1016,7 @@ function selectEdge(i){ selectedEdge = i; renderAll(); }
 function toast(msg){
   const t = document.getElementById('canvasToast');
   t.textContent = msg; t.classList.add('show');
-  clearTimeout(t._tm); t._tm = setTimeout(()=>t.classList.remove('show'), 2600);
+  clearTimeout(t._tm); t._tm = setTimeout(()=>t.classList.remove('show'), Math.max(2600, msg.length*70));
 }
 
 // ---- zoom / pan / fit / fullscreen ----
@@ -1033,7 +1095,7 @@ function removeNode(id){
   renderAll();
 }
 function setVal(id, fid, v){
-  const n = nodes.find(x=>x.id===id); if(n){ n.values = n.values||{}; n.values[fid]=v; saveState(); }
+  const n = nodes.find(x=>x.id===id); if(n){ n.values = n.values||{}; n.values[fid]=v; saveState(); updateKeyNotice(); }
 }
 function scenarioPicker(n){
   // Only meaningful when a model declares more than one scenario; a single-scenario model
@@ -1067,7 +1129,7 @@ function paramEditor(n){
     } else {
       const val = (n.values && n.values[f.id]!==undefined) ? n.values[f.id] : (f.display!==undefined?f.display:'');
       h += `<div class="prow"><label>${f.label||f.id}${unit}${cls}</label>
-        <input value="${String(val).replace(/"/g,'&quot;')}" oninput="setVal('${n.id}','${f.id}',this.value)"></div>`;
+        <input data-key="${n.id}:${f.id}" ${f.secret?SECRET_INPUT_ATTRS+' placeholder="not saved"':''} value="${String(val).replace(/"/g,'&quot;')}" oninput="setVal('${n.id}','${f.id}',this.value)"></div>`;
     }
   });
   return h+'</div>';
@@ -1098,7 +1160,7 @@ function nodeOptions(sel){
 function paramOptions(nodeId, sel, classes){
   const n = nodes.find(x=>x.id===nodeId);
   if(!n || !n.params) return '<option value="">(load…)</option>';
-  const ps = n.params.filter(p=>!classes || classes.includes((p.classification||'').toUpperCase()));
+  const ps = n.params.filter(p=>!p.secret && (!classes || classes.includes((p.classification||'').toUpperCase())));
   if(!ps.length) return '<option value="">(none)</option>';
   return '<option value="">— pick —</option>' + ps.map(p=>{
     const u = p.unit && p.unit!=='[]' ? ' · '+p.unit : '';
@@ -1212,6 +1274,107 @@ function renderEdgePanel(){
   </div>`;
 }
 
+// ---- keys and passwords still to be entered ----
+// They are never saved, so say which steps are waiting for one. Steps whose stored result is
+// still up to date won't run, and so don't need it.
+function missingKeys(ids, includeCached){
+  const out = [];
+  nodes.forEach(n=>{
+    if(ids && !ids.includes(n.id)) return;
+    if(!includeCached && nodePlan[n.id]==='reuse') return;
+    (n.fields||[]).forEach(f=>{
+      if(f.secret && !f.has_default && !String((n.values||{})[f.id]||'').trim())
+        out.push({node:n.id, param:f.id, label:f.label||f.id,
+                  step:`step ${stepOf[n.id]||'?'} · ${n.name||n.label}`});
+    });
+  });
+  return out;
+}
+let showCachedKeys = false;  // a forced re-run also needs the keys of up-to-date steps
+function openKeyField(nodeId, paramId){
+  if(document.getElementById('canvasWrap').classList.contains('maximized')) toggleMax();
+  const input = document.querySelector(`#keyRows [data-key="${nodeId}:${paramId}"]`);
+  if(!input) return;
+  input.scrollIntoView({behavior:'smooth', block:'center'});
+  input.focus({preventScroll:true});
+}
+function keyRow(m){
+  const row = document.createElement('div'); row.className = 'keyrow'; row.dataset.row = m.node+':'+m.param;
+  row.innerHTML = `<label></label><input ${SECRET_INPUT_ATTRS} data-key="${m.node}:${m.param}"><span></span>`;
+  row.querySelector('input').addEventListener('input', ev=>{
+    setVal(m.node, m.param, ev.target.value);
+    const other = document.querySelector(`#nodes [data-key="${m.node}:${m.param}"]`);
+    if(other) other.value = ev.target.value;
+  });
+  return row;
+}
+// Rows are updated in place: rebuilding them would take the cursor away while typing.
+function updateKeyNotice(){
+  // every key a step that will run needs, entered or not
+  const wanted = [];
+  nodes.forEach(n=>{
+    if(!showCachedKeys && nodePlan[n.id]==='reuse') return;
+    (n.fields||[]).forEach(f=>{
+      if(f.secret && !f.has_default) wanted.push({node:n.id, param:f.id, label:f.label||f.id,
+        value:(n.values||{})[f.id]||'', order:stepOf[n.id]||0,
+        step:`step ${stepOf[n.id]||'?'} · ${n.name||n.label}`});
+    });
+  });
+  wanted.sort((a,b)=>a.order-b.order);
+  const rows = document.getElementById('keyRows');
+  const keys = wanted.map(m=>m.node+':'+m.param);
+  [...rows.children].forEach(r=>{ if(!keys.includes(r.dataset.row)) r.remove(); });
+  wanted.forEach((m,i)=>{
+    let row = rows.querySelector(`[data-row="${m.node}:${m.param}"]`);
+    if(!row) row = keyRow(m);
+    if(rows.children[i]!==row) rows.insertBefore(row, rows.children[i]||null);
+    row.querySelector('label').textContent = `${m.step} — ${m.label}`;
+    const input = row.querySelector('input'), filled = !!m.value.trim();
+    if(document.activeElement!==input) input.value = m.value;
+    input.classList.toggle('missing', !filled);
+    const state = row.querySelector('span');
+    state.textContent = filled ? '✓ entered' : '⚠ missing'; state.className = filled ? 'ok' : 'warn';
+  });
+  const open = wanted.filter(m=>!m.value.trim());
+  document.getElementById('keyBox').hidden = !wanted.length;
+  document.getElementById('keyBox').classList.toggle('complete', !open.length);
+  document.getElementById('keyTitle').textContent = open.length
+    ? `🔑 ${open.length} key${open.length>1?'s':''} still to enter before you run`
+    : '✓ All keys for this run are entered';
+  document.getElementById('wireNotice').hidden = !removedSecretWires;
+  document.getElementById('keyPanel').hidden = !wanted.length && !removedSecretWires;
+  document.querySelectorAll('.gkey').forEach(el=>el.remove());
+  open.forEach(m=>{
+    const node = document.querySelector(`#canvasNodes .gnode[data-node="${m.node}"]`);
+    if(!node) return;
+    const b = document.createElement('button'); b.type='button'; b.className='gkey';
+    b.textContent = '🔑 enter '+m.label; b.addEventListener('click', ()=>openKeyField(m.node, m.param));
+    node.appendChild(b);
+  });
+  const any = nodes.some(n=>(n.params||[]).some(p=>p.secret));
+  document.querySelectorAll('.secretHint').forEach(el=>{ el.hidden = !any; });
+}
+// speak of steps, as the canvas does, rather than of internal node ids
+function humanize(text){
+  return nodes.reduce((t,n)=>t.replace(new RegExp(`(node )?'?\\b${n.id}\\b'?`,'g'),
+                                       `step ${stepOf[n.id]||'?'}`), String(text));
+}
+function confirmKeys(ids, includeCached){
+  const missing = missingKeys(ids, includeCached);
+  showCachedKeys = includeCached; updateKeyNotice();
+  if(!missing.length || confirm('Not entered yet:\n' +
+      missing.map(m=>`• ${m.label} for ${m.step}`).join('\n') +
+      '\n\nA step that needs it will fail. Press Cancel to enter it, or OK to run anyway.'))
+    return true;
+  openKeyField(missing[0].node, missing[0].param);
+  return false;
+}
+// "keys are not in it" reminder for anything that stores the workflow
+function keyReminder(){
+  return nodes.some(n=>(n.params||[]).some(p=>p.secret))
+    ? ' Keys and passwords are not included: they have to be entered again.' : '';
+}
+
 // ---- build + validate + run ----
 function buildPipeline(){
   const bm = boundMap();
@@ -1249,8 +1412,8 @@ function buildPipeline(){
 function showMessages(d){
   const box = document.getElementById('validation');
   let h = '';
-  (d.errors||[]).forEach(e=>h+=`<div class="msg-err">✕ ${e}</div>`);
-  (d.warnings||[]).forEach(w=>h+=`<div class="msg-warn">⚠ ${w}</div>`);
+  (d.errors||[]).forEach(e=>h+=`<div class="msg-err">✕ ${humanize(e)}</div>`);
+  (d.warnings||[]).forEach(w=>h+=`<div class="msg-warn">⚠ ${humanize(w)}</div>`);
   if(!h && d.checked) h = '<div class="ok">✓ Looks good — no problems found.</div>';
   box.innerHTML = h;
   return !(d.errors||[]).length;
@@ -1261,6 +1424,7 @@ function doValidate(){
     .then(d=>{d.checked=true; showMessages(d);});
 }
 function doRun(force){
+  if(!confirmKeys(null, force)) return;
   const nm = (document.getElementById('pipeName').value||'').trim() || currentName || '';
   fetch('/api/pipeline/run',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({pipeline: buildPipeline(), name: nm, pipeline_id: currentId,
@@ -1375,6 +1539,7 @@ function applyNodePlan(){
       } else { stat.textContent = glyph; stat.title = tip; }
     }
   });
+  updateKeyNotice();
   drawWires();
 }
 function paintNodes(){ if(canvasRunMode && runState) applyRunState(); else applyNodePlan(); }
@@ -1393,6 +1558,10 @@ function scheduleNodeStateRefresh(){
   nodeStateTimer = setTimeout(refreshNodeState, 500);
 }
 function executeNode(nid){
+  const needed = [nid];
+  for(let i=0;i<needed.length;i++) edges.forEach(e=>{
+    if(e.tgt_node===needed[i] && !needed.includes(e.src_node)) needed.push(e.src_node); });
+  if(!confirmKeys(needed, false)) return;
   const name = (document.getElementById('pipeName').value||'').trim() || currentName || '';
   fetch('/api/pipeline/execute-node',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({pipeline: buildPipeline(), targets:[nid], workflow_id: currentWorkflowId(),
@@ -1502,7 +1671,7 @@ function pollStatus(job){
   fetch('/api/pipeline/status/'+job).then(r=>r.json()).then(d=>{
     const running = d.state==='running';
     document.getElementById('runMsg').innerHTML =
-      (running?'<span class="spinner"></span> ':(d.ok?'✓ ':'✕ ')) + (d.message||'');
+      (running?'<span class="spinner"></span> ':(d.ok?'✓ ':'✕ ')) + humanize(d.message||'');
     runState = computeRunStates(d);
     applyRunState();
     renderRunList(d.order, runState);
@@ -1534,7 +1703,7 @@ function savePastRun(){
     body:JSON.stringify({pipeline: buildPipeline(), workflow_id: currentWorkflowId(),
                          name, pipeline_id: currentId})}).then(r=>r.json()).then(d=>{
       if(d.error){ runHistFlash('✕ '+d.error); return; }
-      refreshRuns(d.run_id); runHistFlash('💾 Saved state “'+d.name+'”.');
+      refreshRuns(d.run_id); runHistFlash('💾 Saved state “'+d.name+'”.' + keyReminder());
     });
 }
 function loadPastRun(){
@@ -1583,7 +1752,7 @@ function deletePastRun(){
   });
 }
 function runHistFlash(msg){ const m=document.getElementById('runHistMsg'); if(m){ m.textContent=msg;
-  setTimeout(()=>{ if(m.textContent===msg) m.textContent=''; }, 4000); } }
+  setTimeout(()=>{ if(m.textContent===msg) m.textContent=''; }, Math.max(4000, msg.length*80)); } }
 
 loadState();
 nodes.forEach(ensurePos);
@@ -1594,9 +1763,8 @@ applyTransform();
 refreshSaved();
 refreshRuns();
 refreshNodeState();
-// model ports may not be cached in this draft — re-fetch any node missing params
+// re-read every node's ports and fields: a cached draft may be missing or outdated
 nodes.forEach(node=>{
-  if(node.params) return;
   const url = '/api/model-params/'+encodeURIComponent(node.fskx)
             + (node.scenario?('?scenario='+encodeURIComponent(node.scenario)):'');
   fetch(url).then(r=>r.json()).then(d=>{
