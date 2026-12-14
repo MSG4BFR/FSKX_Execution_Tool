@@ -4,6 +4,11 @@ Run food-safety predictive models (FSKX archives) on your own computer through a
 web page — pick a model, adjust its parameters, and get the result plot and data files
 back. No coding required.
 
+For standalone R and Python code from publications, see the
+[operator guide for automatic environment preparation](docs/publication.md).
+It covers dependency discovery, local execution images, offline reuse and
+optional integration with a managed MCP server.
+
 ## What you need
 
 1. **Docker Desktop**, installed and running.
