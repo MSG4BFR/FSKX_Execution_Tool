@@ -15,6 +15,7 @@ import json
 import hashlib
 import os
 import sys
+from urllib.parse import quote
 
 # Resolve symlinks once (macOS /var -> /private/var, symlinked mounts): relative save paths are
 # resolved through the real cwd, and the export tracking below compares path strings.
@@ -334,6 +335,25 @@ if status["ok"] and VIZ_SCRIPT:
             "produced):\n" + _fmt_exc(exc)
         )
 
+# Report credential values (given, or created by the model) on the output pipe, so the tool
+# can remove them from the log and output files without ever storing them.
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list, tuple)):
+        for item in (value.values() if isinstance(value, dict) else value):
+            for text in _strings(item):
+                yield text
+
+
+for _name in PLAN.get("secret_params") or []:
+    try:
+        for _text in _strings(ns.get(_name)):
+            sys.__stdout__.write("\n__FSKX_SECRET__{}\n".format(quote(_text, safe="")))
+    except Exception:  # noqa: BLE001
+        status["warnings"].append("A credential could not be reported for masking")
+sys.__stdout__.flush()
+
 # Capture open figures using the same path as explicit pyplot.close calls.
 if have_mpl:
     for manager in Gcf.get_all_fig_managers():
@@ -422,6 +442,7 @@ with open(os.path.join(outdir, 'plot-selection.json'), 'w', encoding='utf-8') as
 
 # Serialize the namespace: JSON-friendly values directly, DataFrames to CSV.
 results = {}
+SECRET_PARAMS = set(PLAN.get("secret_params") or [])
 try:
     import pandas as pd  # noqa: WPS433
 except Exception:
@@ -430,7 +451,7 @@ except Exception:
 MAX_JSON_CHARS = 4000  # keep results.json readable; large objects are summarized
 
 for key, val in list(ns.items()):
-    if key.startswith("__") or callable(val) or isinstance(val, type(os)):
+    if key in SECRET_PARAMS or key.startswith("__") or callable(val) or isinstance(val, type(os)):
         continue
     try:
         encoded = json.dumps(val)

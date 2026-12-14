@@ -34,6 +34,8 @@ import uuid
 import zipfile
 from xml.sax.saxutils import escape, quoteattr
 
+import secret_mask
+
 WORK_DIR = os.environ.get("FSKX_WORK_DIR", "/tmp/fskx_work")
 MODELS_DIR = os.environ.get("FSKX_MODELS_DIR", "/models")
 PIPELINES_DIR = os.path.join(WORK_DIR, "_pipelines")
@@ -163,6 +165,7 @@ def save(pipeline, name, pid=None, node_state=None):
         pid = uuid.uuid4().hex[:12]
     if node_state is None:
         node_state = existing.get("node_state", {}) or {}
+    pipeline = secret_mask.strip_pipeline(pipeline)
     record = {"id": pid, "name": (name or "Untitled pipeline").strip(),
               "created": created, "modified": _now(), "pipeline": pipeline,
               "node_state": node_state}
@@ -179,9 +182,20 @@ def load(pid):
         return None
     try:
         with open(p, encoding="utf-8") as fh:
-            return json.load(fh)
+            record = json.load(fh)
     except (ValueError, OSError):
         return None
+    # Records saved before masking existed: drop their credentials from disk too.
+    if isinstance(record, dict) and "pipeline" in record:
+        clean = secret_mask.strip_pipeline(record["pipeline"])
+        if clean != record["pipeline"]:
+            record["pipeline"] = clean
+            try:
+                with open(p, "w", encoding="utf-8") as fh:
+                    json.dump(record, fh, indent=2)
+            except OSError:
+                pass
+    return record
 
 
 def list_all():
@@ -301,7 +315,11 @@ def build_archive(pid, models_dir=None, include_results=False, results_root=None
                 src = _contained(models_dir, os.path.join(models_dir, f))
                 if os.path.exists(src):
                     account(src)
-                    z.write(src, "models/" + f)
+                    clean = secret_mask.sanitized_model(src)
+                    if clean is None:
+                        z.write(src, "models/" + f)
+                    else:
+                        z.writestr("models/" + f, clean)
                     embedded.append("./models/" + f)
                 else:
                     missing.append(f)

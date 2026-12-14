@@ -20,6 +20,8 @@
       {% if run.warnings %}<span class="badge">⚠ {{ run.warnings|length }} warning(s)</span>{% endif %}
     </div>
 
+    {% for n in run.notices %}<div class="warnbox">⚠ {{ n }}</div>{% endfor %}
+
     {% if run.injected %}
     <fieldset>
       <legend>Joined parameters (from upstream models)</legend>
@@ -36,6 +38,9 @@
       <div class="note">
         {% for k, v in run.params.items() %}<code>{{ k }}={{ v }}</code>{% if not loop.last %} · {% endif %}{% endfor %}
       </div>
+      {% if '********' in run.params.values() %}
+      <div class="meta">🔒 ******** is a key or password. It was not saved: paste it again to run the model again.</div>
+      {% endif %}
     </fieldset>
     {% elif not run.has_meta and not run.injected %}
     <p class="note">Parameters weren't recorded for this run (it predates run-parameter tracking).</p>

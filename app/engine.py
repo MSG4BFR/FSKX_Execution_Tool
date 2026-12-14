@@ -18,9 +18,12 @@ import sys
 import threading
 import time
 import zipfile
+from urllib.parse import unquote
 
+import chat_store
 import depresolve
 import omex
+import secret_mask
 import state
 from plot_preferences import preferred_plot_exports
 
@@ -212,7 +215,14 @@ def build_param_fields(assignments, metadata):
         is_string = dtype == "STRING" or _is_quoted(raw)
         if is_string and _is_quoted(raw):
             display = raw[1:-1]
+        secret = secret_mask.is_secret_name(name) or secret_mask.looks_secret_value(raw)
+        has_default = False
+        if secret:  # never echo a stored credential back into the page
+            has_default = not secret_mask.is_placeholder(raw)
+            raw = display = ""
         fields.append({
+            "secret": secret,
+            "has_default": has_default,
             "id": name,
             "raw": raw,
             "display": display,
@@ -316,10 +326,18 @@ def model_param_specs(fskx_name):
     """All declared parameters of a model (id, dataType, classification, name, unit) — used
     by the join builder to populate source/target port menus. Extraction is reused/cached."""
     model_dir = extract_model(fskx_name, reuse=True)
-    return serializable_param_specs(load_metadata(model_dir))
+    metadata = load_metadata(model_dir)
+    defaults = metadata_param_index(metadata)
+    specs = serializable_param_specs(metadata)
+    for spec in specs:  # the join builder offers no connection for these
+        spec["secret"] = (secret_mask.is_secret_name(spec["id"]) or
+                          secret_mask.looks_secret_value(
+                              str(defaults[spec["id"]].get("value", ""))))
+    return specs
 
 
-def write_run_plan(work_dir, language, scripts, metadata=None, model_id=None):
+def write_run_plan(work_dir, language, scripts, metadata=None, model_id=None,
+                   secret_params=()):
     """
     Write `_run_plan.json` so the in-environment wrapper knows the ACTUAL script names
     (resolved from metadata.rdf / SED-ML / convention) instead of assuming model.<ext>,
@@ -331,7 +349,9 @@ def write_run_plan(work_dir, language, scripts, metadata=None, model_id=None):
         "model_script": scripts.get("model"),
         "visualization_script": scripts.get("visualization"),
         "model_id": model_id,
-        "serialize_params": serializable_param_specs(metadata or {}),
+        "serialize_params": [s for s in serializable_param_specs(metadata or {})
+                             if s["id"] not in secret_params],
+        "secret_params": sorted(secret_params),
     }
     with open(os.path.join(work_dir, "_run_plan.json"), "w", encoding="utf-8") as fh:
         json.dump(plan, fh)
@@ -438,6 +458,43 @@ def choose_backend(model_dir, spec, progress=None):
     return {"type": "direct"}, env_log
 
 
+# The wrappers report credential values on their output pipe (never through a file), one
+# URL-encoded value per line after this marker.
+_SECRET_MARKER = "__FSKX_SECRET__"
+
+
+def _take_reported_secrets(log):
+    """Split a run log into (log without the reports, reported credential values)."""
+    kept, found = [], set()
+    for line in log.split("\n"):
+        if not line.startswith(_SECRET_MARKER):
+            kept.append(line)
+            continue
+        value = unquote(line[len(_SECRET_MARKER):].strip())
+        if len(value) >= 4 and not secret_mask.is_placeholder(value):
+            found.add(value)
+    return "\n".join(kept), found
+
+
+def _mask_results(outdir):
+    """Blank the variables in results.json that are named like credentials."""
+    path = os.path.join(outdir, "results.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            results = json.load(fh)
+        if not isinstance(results, dict) or secret_mask.mask_params(results) == results:
+            return
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(secret_mask.mask_params(results), fh, indent=2)
+    except (OSError, ValueError):
+        pass
+
+
+def _deleted_notice(names):
+    return ("Deleted output file(s) because they contained a key or password that could not be "
+            "masked: %s." % ", ".join(names))
+
+
 def classify_outputs(outdir):
     """
     Split a run's output directory into (plots, files), recursing into subfolders —
@@ -511,6 +568,24 @@ def _read_run_meta(run_path):
     return {}
 
 
+def _mask_stored_run(run_path, meta):
+    """Runs recorded before masking existed hold real credentials on disk: scrub them the
+    first time they are read."""
+    used = dict(meta.get("params") or {})
+    used.update(meta.get("injected") or {})
+    values = secret_mask.secret_values(used)
+    masked = {k: secret_mask.mask_params(meta[k]) for k in ("params", "injected") if meta.get(k)}
+    if all(meta[k] == v for k, v in masked.items()):
+        return meta
+    removed = secret_mask.scrub_tree(run_path, values)
+    notices = ["A key or password that was saved with this older run has now been removed."]
+    if removed:
+        notices.append(_deleted_notice(removed))
+    meta = dict(meta, notices=(meta.get("notices") or []) + notices, **masked)
+    write_run_meta(run_path, meta)
+    return meta
+
+
 def list_runs(fskx_name):
     """
     All persisted runs for a model, newest first. Each entry merges the run_meta
@@ -526,7 +601,7 @@ def list_runs(fskx_name):
         run_path = os.path.join(base_dir, run_id)
         if not os.path.isdir(run_path):
             continue
-        meta = _read_run_meta(run_path)
+        meta = _mask_stored_run(run_path, _read_run_meta(run_path))
         plots, files = classify_outputs(run_path)
         status = {}
         sp = os.path.join(run_path, "status.json")
@@ -546,6 +621,7 @@ def list_runs(fskx_name):
             "plots": plots,
             "files": files,
             "warnings": meta.get("warnings") or status.get("warnings", []),
+            "notices": meta.get("notices", []),
             "has_meta": bool(meta),
         })
     return runs
@@ -636,12 +712,24 @@ def execute(fskx_name, scenario_name, submitted_values, progress=None, injection
 
     assignments = scenario_assignments(model_dir, language, scenario_name)
     fields = build_param_fields(assignments, metadata)
+    # A secret field is rendered empty; left empty, the scenario's own value applies.
+    for f in fields:
+        if f["secret"] and not str(submitted_values.get(f["id"], "")).strip():
+            submitted_values.pop(f["id"], None)
 
     injected_rhs = {tid: inj["rhs"] for tid, inj in injections.items()}
-    write_param_script(model_dir, language, scenario_name, fields, submitted_values, model_dir,
-                       injected=injected_rhs)
+    used = dict(assignments)
+    used.update(submitted_values)
+    used.update(injected_rhs)
+    secrets = secret_mask.secret_values(used)
+    secret_names = {k for k, v in used.items()
+                    if secret_mask.is_secret_name(k) or secret_mask.is_secret(k, v)}
+    # …and what the model itself creates, e.g. an access token declared as an output.
+    secret_names.update(s["id"] for s in serializable_param_specs(metadata)
+                        if secret_mask.is_secret_name(s["id"]))
     model_id = (metadata.get("generalInformation", {}) or {}).get("identifier")
-    write_run_plan(model_dir, language, scripts, metadata=metadata, model_id=model_id)
+    write_run_plan(model_dir, language, scripts, metadata=metadata, model_id=model_id,
+                   secret_params=secret_names)
 
     # Select backend; a micromamba build failure becomes an AI-fixable result.
     try:
@@ -670,7 +758,22 @@ def execute(fskx_name, scenario_name, submitted_values, progress=None, injection
     run_id = time.strftime("%Y%m%d_%H%M%S")
     outdir = os.path.join(WORK_DIR, "_results", os.path.splitext(fskx_name)[0], run_id)
     note("Running the model…")
-    rc, log = run_model(model_dir, language, backend, outdir)
+    # The parameter script holds the real credentials, and the model may copy them into
+    # files of its own: write it just before the run, and afterwards delete the whole
+    # extraction (outputs are in outdir by then; it is re-extracted when next needed).
+    try:
+        write_param_script(model_dir, language, scenario_name, fields, submitted_values,
+                           model_dir, injected=injected_rhs)
+        rc, log = run_model(model_dir, language, backend, outdir)
+    finally:
+        if secrets or secret_names:
+            with _extract_lock(os.path.splitext(fskx_name)[0]):
+                shutil.rmtree(model_dir, ignore_errors=True)
+    log, reported = _take_reported_secrets(log)
+    secrets |= reported
+    log = secret_mask.redact_text(log, secrets)
+    removed = secret_mask.scrub_tree(outdir, secrets)
+    _mask_results(outdir)
 
     status = {}
     status_path = os.path.join(outdir, "status.json")
@@ -680,6 +783,18 @@ def execute(fskx_name, scenario_name, submitted_values, progress=None, injection
         except ValueError:
             pass
 
+    notices = []  # shown to the user in full, unlike the visualization warnings
+    if removed:
+        notices.append(_deleted_notice(removed))
+    empty = []
+    if rc != 0:
+        empty = [f["id"] for f in fields
+                 if f["secret"] and not f["has_default"]
+                 and f["id"] not in submitted_values and f["id"] not in injected_rhs]
+        if empty:
+            notices.append("No value was entered for %s. If this model needs it, paste it and "
+                           "run again. Keys and passwords are never saved, so they have to be "
+                           "entered for every run." % ", ".join(empty))
     plots, files = classify_outputs(outdir)
 
     if rc == 0:
@@ -695,11 +810,12 @@ def execute(fskx_name, scenario_name, submitted_values, progress=None, injection
         "language": language,
         "backend": backend["type"],
         "ok": rc == 0,
-        "params": submitted_values,
-        "injected": injected_rhs,  # {target_id: rendered RHS literal} from upstream models
+        "params": secret_mask.mask_params(submitted_values),
+        "injected": secret_mask.mask_params(injected_rhs),  # {target_id: rendered RHS literal} from upstream models
         "plots": plots,
         "files": files,
         "warnings": status.get("warnings", []),
+        "notices": notices,
     })
 
     return {
@@ -713,6 +829,8 @@ def execute(fskx_name, scenario_name, submitted_values, progress=None, injection
         "files": files,
         "log": log,
         "status": status,
+        "notices": notices,
+        "missing_keys": empty,
         "fskx": fskx_name,
         # A runtime failure on the non-docker backend is AI-fixable (e.g. missing
         # system library); regenerating is also offered for a failed docker image.
@@ -869,6 +987,8 @@ def cleanup_model(fskx_name, progress=None):
     if n_runs:
         removed.append(f"{n_runs} stored run result(s)")
 
+    chat_store.delete_for_model(fskx_name)
+
     state.clear(fskx_name)
     return {"removed": removed, "key": key, "tag": tag, "results_removed": n_runs}
 
@@ -903,6 +1023,8 @@ def cleanup_all(progress=None):
             total += _remove_results(os.path.join(results_root, model_name))
         shutil.rmtree(results_root, ignore_errors=True)
     removed["results"] = total
+
+    chat_store.delete_all()
 
     state.clear_all()
     return removed

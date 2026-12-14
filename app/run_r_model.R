@@ -106,6 +106,22 @@ if (isTRUE(result) && !is.null(viz_script) && nzchar(viz_script)) {
 
 if (dev_opened) try(grDevices::dev.off(), silent = TRUE)
 
+# Credentials (given, or created by the model) must not end up in workspace.RData or
+# results.json. Report their values on the output pipe, so the tool can also remove them
+# from the log and output files, then drop the variables before anything is saved.
+for (.name in as.character(unlist(plan$secret_params))) {
+  if (!exists(.name, inherits = FALSE)) next
+  .value <- tryCatch(unlist(get(.name)), error = function(e) NULL)
+  if (!is.character(.value)) next
+  for (.text in .value[!is.na(.value)]) {
+    cat("\n__FSKX_SECRET__", utils::URLencode(.text, reserved = TRUE), "\n", sep = "")
+  }
+}
+rm(list = as.character(unique(c(
+  intersect(unlist(plan$secret_params), ls()),
+  grep("api_?key|secret|passw|passphrase|credential|token$", ls(),
+       ignore.case = TRUE, value = TRUE)))))
+
 # Names of objects created by the model (computed before we add more locals below).
 .model_objs <- setdiff(ls(), c(.initial_objs, ".initial_objs", "result"))
 

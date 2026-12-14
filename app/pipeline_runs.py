@@ -26,6 +26,8 @@ import os
 import time
 import uuid
 
+import secret_mask
+
 WORK_DIR = os.environ.get("FSKX_WORK_DIR", "/tmp/fskx_work")
 RUNS_DIR = os.path.join(WORK_DIR, "_pipeline_runs")
 
@@ -116,6 +118,7 @@ def save_run(record):
     if not (rid and safe_id(rid)):
         return None
     record.setdefault("created", _now())
+    record = dict(record, pipeline=secret_mask.strip_pipeline(record.get("pipeline")))
     _ensure_dir()
     try:
         with open(_path(rid), "w", encoding="utf-8") as fh:
@@ -133,9 +136,16 @@ def load_run(rid):
         return None
     try:
         with open(p, encoding="utf-8") as fh:
-            return json.load(fh)
+            record = json.load(fh)
     except (ValueError, OSError):
         return None
+    # Records saved before masking existed: drop their credentials from disk too.
+    if isinstance(record, dict) and record.get("pipeline"):
+        clean = secret_mask.strip_pipeline(record["pipeline"])
+        if clean != record["pipeline"]:
+            record["pipeline"] = clean
+            save_run(record)
+    return record
 
 
 def list_runs():

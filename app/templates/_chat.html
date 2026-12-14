@@ -1,11 +1,16 @@
 <!-- Reusable inline chat component.
      Requires: `fskx`, `api_key_set`.
-     Optional: `chat_scope` (label text), `chat_run_ids` (list -> scopes results). -->
+     Optional: `chat_scope` (label text), `chat_run_ids` (list -> scopes results),
+     `chat_deferred` (the page fires "fskx-chat-scope" once it knows what the chat is about).
+     The conversation is saved per context and restored when that context is opened again. -->
 <div class="card chatbox" style="margin-top:22px">
-  <strong>{{ chat_title if chat_title is defined else 'Talk to this model' }}</strong>
+  <div class="row" style="justify-content:space-between">
+    <strong>{{ chat_title if chat_title is defined else 'Talk to this model' }}</strong>
+    <button type="button" class="linkbtn chat-clear" style="display:none">Clear chat</button>
+  </div>
   <div class="note">{% if chat_intro is defined %}{{ chat_intro }}{% else %}Ask {{ ai_label }} about this model — its metadata, paper, scripts and
   documentation — and about {{ chat_scope if chat_scope is defined else 'its stored simulation results (all runs)' }}.{% endif %}
-  Follow-up questions keep their context.</div>
+  Follow-up questions keep their context. The conversation is saved on this computer, so you can continue it here later.</div>
 
   {% if not api_key_set %}
     <p class="warn" style="margin-top:10px">⚠ {{ ai_label }} is not available — the chat is disabled.
@@ -13,8 +18,7 @@
     Add or fix your key under <a href="{{ url_for('settings') }}">⚙ Settings</a> to talk to this model.</p>
   {% endif %}
 
-  <div class="chat-body{% if not api_key_set %} disabled{% endif %}"
-       {% if not api_key_set %}aria-disabled="true"{% endif %}>
+  <div class="chat-body{% if not api_key_set %} disabled{% endif %}">
     <div class="chat-thread">
       <div class="empty note">No messages yet. Try “What does this model predict?”,
         “What are the input parameters and their units?” or
@@ -34,7 +38,7 @@
 </div>
 
 <style>
-  .chatbox .chat-body.disabled { opacity: .45; pointer-events: none; user-select: none; filter: grayscale(.4); }
+  .chatbox .chat-body.disabled .composer { opacity: .45; pointer-events: none; user-select: none; filter: grayscale(.4); }
   .chatbox .chat-thread { display: flex; flex-direction: column; gap: 12px; margin: 16px 0; }
   .chatbox .msg { padding: 11px 14px; border-radius: 12px; max-width: 88%;
     line-height: 1.5; overflow-wrap: anywhere; }
@@ -42,6 +46,7 @@
     border-bottom-right-radius: 4px; white-space: pre-wrap; }
   .chatbox .msg.assistant { align-self: flex-start; background: var(--panel2);
     border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+  .chatbox .msg.notice { align-self: stretch; max-width: 100%; border: 1px solid var(--warn); color: var(--warn); }
   .chatbox .msg.error { align-self: flex-start; background: var(--panel2);
     border: 1px solid var(--bad); color: var(--bad); white-space: pre-wrap; }
   /* rendered markdown inside an assistant bubble */
@@ -89,6 +94,9 @@
   const sendBtn = box.querySelector(".chat-send");
   const thinking = box.querySelector(".chat-thinking");
   const history = [];   // {role, content} — resent each turn so follow-ups keep context
+  const clearBtn = box.querySelector(".chat-clear");
+  const emptyNote = thread.querySelector(".empty");
+  const canChat = {{ 'true' if api_key_set else 'false' }};
 
   // --- Minimal, dependency-free, XSS-safe markdown renderer for assistant replies ---
   function esc(s) {
@@ -140,7 +148,7 @@
     return html;
   }
 
-  function addBubble(role, text) {
+  function addBubble(role, text, restored) {
     const empty = thread.querySelector(".empty");
     if (empty) empty.remove();
     const div = document.createElement("div");
@@ -148,9 +156,67 @@
     if (role === "assistant") div.innerHTML = renderMarkdown(text);
     else div.textContent = text;
     thread.appendChild(div);
-    div.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (!restored) div.scrollIntoView({ behavior: "smooth", block: "nearest" });
     return div;
   }
+
+  // What this chat is about. A host page can override the payload (e.g. the pipeline-results
+  // page sends a multi-node selection). Read at call time so the hooks can be set in any
+  // order relative to this component.
+  function requestBody() {
+    if (typeof window.fskxChatBody === "function") return window.fskxChatBody(history);
+    const body = { fskx, messages: history };
+    const ids = resolveRunIds();
+    if (ids && ids.length) body.run_ids = ids;
+    return body;
+  }
+
+  async function savedChat(extra) {
+    const resp = await fetch("/api/chat/saved", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(Object.assign(requestBody(), { messages: [] }, extra)),
+    });
+    const d = await resp.json();
+    if (!resp.ok || d.error) throw new Error(d.error || resp.status);
+    return d.messages;
+  }
+
+  // Sending stays off until the saved conversation is in: a message sent before that would
+  // save over it.
+  async function restore() {
+    input.disabled = sendBtn.disabled = true;
+    try {
+      (await savedChat()).forEach(m => {
+        addBubble(m.role, m.content, true);
+        history.push(m);
+      });
+      if (history.length) clearBtn.style.display = "";
+      input.disabled = sendBtn.disabled = !canChat;
+    } catch (e) {
+      addBubble("error", "Could not load the saved chat. Reload the page to try again.", true);
+    }
+  }
+
+  clearBtn.addEventListener("click", async () => {
+    if (!confirm("Delete this conversation?")) return;
+    try {
+      await savedChat({ clear: true });
+    } catch (e) {
+      addBubble("error", "Could not delete the chat: " + e.message);
+      return;
+    }
+    history.length = 0;
+    thread.replaceChildren(emptyNote);
+    clearBtn.style.display = "none";
+  });
+
+  {% if chat_deferred %}
+  input.disabled = sendBtn.disabled = true;
+  document.addEventListener("fskx-chat-scope", restore, { once: true });
+  {% else %}
+  document.addEventListener("DOMContentLoaded", restore, { once: true });
+  {% endif %}
 
   async function send() {
     const text = input.value.trim();
@@ -161,17 +227,8 @@
     input.disabled = sendBtn.disabled = true;
     thinking.style.display = "block";
     try {
-      // A host page can override the destination + payload (e.g. the pipeline-results page
-      // posts a multi-node selection to /api/pipeline-chat). Read at send-time so the hooks
-      // can be set in any order relative to this component.
-      let body;
-      if (typeof window.fskxChatBody === "function") {
-        body = window.fskxChatBody(history);
-      } else {
-        body = { fskx, messages: history };
-        const ids = resolveRunIds();
-        if (ids && ids.length) body.run_ids = ids;
-      }
+      // A host page can also override the destination.
+      const body = requestBody();
       const endpoint = (typeof window.fskxChatEndpoint === "string" && window.fskxChatEndpoint)
         ? window.fskxChatEndpoint : "/api/chat";
       const resp = await fetch(endpoint, {
@@ -183,8 +240,10 @@
       if (!resp.ok || d.error) {
         addBubble("error", d.error || ("Request failed (" + resp.status + ")."));
       } else {
+        if (d.notice) addBubble("notice", "⚠ " + d.notice);
         addBubble("assistant", d.reply || "(no answer)");
         history.push({ role: "assistant", content: d.reply || "" });
+        clearBtn.style.display = "";
       }
     } catch (e) {
       addBubble("error", "Network error: " + e);

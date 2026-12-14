@@ -36,6 +36,7 @@ import os
 import time
 
 import interchange
+import secret_mask
 
 NUMERIC = {"NUMBER", "DOUBLE", "INTEGER"}
 
@@ -126,6 +127,16 @@ def topo_order(pipeline):
     return order
 
 
+_NO_WIRING = ("is a key or password, which can't be connected. Delete this connection and "
+              "paste the value into each model's own field")
+
+
+def _is_credential(node, pid, meta):
+    return (secret_mask.is_secret_name(pid)
+            or secret_mask.looks_secret_value(str((node.get("params") or {}).get(pid, "")))
+            or secret_mask.looks_secret_value(str((meta or {}).get("value", ""))))
+
+
 def validate(pipeline, load_ctx=None):
     """Return (errors, warnings). errors block execution; warnings are advisory."""
     load_ctx = load_ctx or _default_load_ctx
@@ -158,6 +169,10 @@ def validate(pipeline, load_ctx=None):
         if tp is None:
             errors.append(f"edge {_wire_label(s, t)}: target param not in node '{t['node']}'")
             continue
+        if (_is_credential(nodes[s["node"]], s["param"], sp)
+                or _is_credential(nodes[t["node"]], t["param"], tp)):
+            errors.append(f"edge {_wire_label(s, t)}: {_NO_WIRING}")
+            continue
         status, msg = check_compat(sp.get("dataType"), tp.get("dataType"))
         if status == "error":
             errors.append(f"edge {_wire_label(s, t)}: {msg}")
@@ -171,6 +186,10 @@ def validate(pipeline, load_ctx=None):
         for tgt in sp.get("targets", []):
             if tgt["node"] not in nodes:
                 errors.append(f"shared parameter targets unknown node '{tgt['node']}'")
+            elif (secret_mask.looks_secret_value(str(sp.get("value"))) or _is_credential(
+                    nodes[tgt["node"]], tgt["param"],
+                    ctx.get(tgt["node"], {}).get(tgt["param"]))):
+                errors.append(f"shared constant -> {tgt['node']}.{tgt['param']}: {_NO_WIRING}")
             elif ctx.get(tgt["node"]) is not None and tgt["param"] not in ctx[tgt["node"]]:
                 warnings.append(f"shared parameter target '{tgt['node']}.{tgt['param']}' "
                                 "is not a declared parameter")
@@ -207,6 +226,9 @@ def build_injection(target_language, data, source_dir, transform, target_id):
     - no transform: render directly; a ref-encoded value's sidecar is staged into the model
       dir under a collision-free name and the read call points at it.
     """
+    if secret_mask.MASK in json.dumps(data.get("value"), default=str):
+        raise LookupError("the source value holds a key or password, which can't be connected. "
+                          "Delete this connection")
     transform = transform or {}
     is_affine = "scale" in transform or "offset" in transform
     is_expr = "expression" in transform
@@ -377,11 +399,15 @@ def _shared_for(pipeline, node_id):
 def config_hash(node, pipeline):
     """Hash of a node's own configuration (model, scenario, params, shared) — independent of
     upstream. Changing any of these invalidates the node (and, via cache_hash, downstream)."""
+    # Credentials don't change a result, and saved pipelines don't keep them: leaving them
+    # out keeps the cache valid after a reload or a key rotation.
     basis = json.dumps({
         "fskx": node.get("fskx"),
         "scenario": node.get("scenario"),
-        "params": node.get("params", {}),
-        "shared": _shared_for(pipeline, node["id"]),
+        "params": {k: v for k, v in (node.get("params") or {}).items()
+                   if not secret_mask.is_secret(k, v)},
+        "shared": [s for s in _shared_for(pipeline, node["id"])
+                   if not secret_mask.is_secret(s["param"], s["value"])],
     }, sort_keys=True, default=str)
     return _sha(basis)
 

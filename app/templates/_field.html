@@ -11,6 +11,15 @@
     <span class="note">· id: <code>{{ f.id }}</code></span>
   </div>
   {% endif %}
+  {% if f.secret %}
+  <input type="text" class="secret" id="param__{{ f.id }}" name="param__{{ f.id }}"
+         autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"
+         data-1p-ignore data-lpignore="true"
+         {% if not f.has_default %}data-needed="{{ f.label }}"{% endif %}
+         placeholder="{{ 'Leave empty to use the value stored in the model' if f.has_default else 'Enter your key or password' }}">
+  <div class="meta">🔒 Paste it for every run: it is never saved, shown in results or sent to the chat.</div>
+  {% else %}
   <input type="text" id="param__{{ f.id }}" name="param__{{ f.id }}"
          value="{{ f.display }}" spellcheck="false">
+  {% endif %}
 </div>

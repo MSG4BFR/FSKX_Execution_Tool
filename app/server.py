@@ -22,11 +22,13 @@ from flask import (Flask, abort, jsonify, redirect, render_template,
                    request, send_file, url_for)
 
 import aienv
+import chat_store
 import engine
 import pipeline
 import pipeline_runs
 import pipeline_store
 import repo
+import secret_mask
 import workflow_state
 
 app = Flask(__name__)
@@ -313,6 +315,8 @@ def api_status(job_id):
                 "log": (r.get("log") or "")[-8000:],
                 "warnings": r.get("status", {}).get("warnings", []),
                 "can_ai_fix": r.get("can_ai_fix", False),
+                "notices": r.get("notices", []),
+                "missing_keys": r.get("missing_keys", []),
                 "fskx": r.get("fskx"),
                 "run_id": r.get("run_id"),
             })
@@ -350,7 +354,10 @@ def runs_page(fskx):
         abort(404)
     info = engine.model_info(fskx)
     runs = engine.list_runs(fskx)
+    chats = chat_store.run_chats(fskx)
     return render_template("runs.html", fskx=fskx, name=info["name"], runs=runs,
+                           chatted={ids[0] for ids in chats if len(ids) == 1},
+                           compare_chats=[ids for ids in chats if len(ids) > 1],
                            api_key_set=_api_key_usable())
 
 
@@ -375,7 +382,8 @@ def compare_page(fskx):
         param_rows.append({"name": k, "cells": vals,
                            "differs": len(set(vals)) > 1})
 
-    return render_template("compare.html", fskx=fskx, name=info["name"],
+    masked = any(secret_mask.MASK in row["cells"] for row in param_rows)
+    return render_template("compare.html", fskx=fskx, name=info["name"], masked=masked,
                            runs=chosen, param_rows=param_rows,
                            api_key_set=_api_key_usable())
 
@@ -622,6 +630,9 @@ def _pipeline_exec_job(job_id, p, run_id, targets, workflow_id=None, force=False
         msg = "Done — %d run, %d reused from cache." % (n_ran, n_reused)
     else:
         msg = "Pipeline failed: " + "; ".join(rec.get("errors", []) or ["see logs"])
+        failed = (rec.get("results") or {}).get(rec.get("failed_node")) or {}
+        if failed.get("notices"):
+            msg += ". " + " ".join(failed["notices"])
     _set(job_id, state=("done" if rec.get("ok") else "error"), result=rec, message=msg)
 
 
@@ -847,6 +858,11 @@ def api_pipelines_export(pid):
     archive that also bundles the executed nodes' result artifacts (larger, but opens elsewhere
     with results viewable and nodes clean — no re-run)."""
     with_results = request.args.get("results") in ("1", "true", "yes")
+    if with_results:  # listing a model's runs scrubs any stored before masking existed
+        rec = pipeline_store.load(pid) or {}
+        for node in (rec.get("pipeline") or {}).get("nodes", []):
+            if node.get("fskx"):
+                engine.list_runs(node["fskx"])
     # Sync the saved record's node-state from the *live* working state (keyed by the pipeline id)
     # so an export always reflects what's currently executed on the canvas — no need to Save
     # after running. Best-effort: a read/write hiccup just falls back to the stored state.
@@ -1080,6 +1096,53 @@ def ai_build():
     return jsonify({"job_id": job_id})
 
 
+def _chat_scope(data):
+    """The saved-conversation context of a chat request (model page, run(s), or pipeline
+    selection), or None if it names no known model."""
+    local = set(engine.list_models())
+    if data.get("items"):
+        pairs = [(it.get("fskx"), str(it.get("run_id"))) for it in data["items"]
+                 if it.get("fskx") in local and it.get("run_id")]
+        return chat_store.scope("pipeline", pairs) if pairs else None
+    fskx = data.get("fskx")
+    if fskx not in local:
+        return None
+    run_ids = [str(r) for r in data.get("run_ids") or []]
+    if run_ids:
+        return chat_store.scope("runs", [(fskx, r) for r in run_ids])
+    return chat_store.scope("model", [(fskx, "")])
+
+
+def _chat_reply(messages, reply):
+    body = {"reply": reply}
+    sent = next((m.get("content") for m in reversed(messages) if m.get("role") == "user"), "")
+    if isinstance(sent, str) and secret_mask.redact_text(sent) != sent:
+        body["notice"] = ("Your message contained what looks like a key or password. It was "
+                          "removed before sending and is not saved.")
+    return jsonify(body)
+
+
+def _save_chat(data, messages, reply):
+    try:
+        chat_store.save(_chat_scope(data),
+                        messages + [{"role": "assistant", "content": reply}])
+    except OSError:
+        app.logger.warning("could not save the chat", exc_info=True)
+
+
+@app.route("/api/chat/saved", methods=["POST"])
+def api_chat_saved():
+    """Return (or, with ``clear``, delete) the saved conversation of a chat context."""
+    data = request.get_json(force=True, silent=True) or {}
+    sc = _chat_scope(data)
+    if not sc:
+        return jsonify({"error": "Unknown model."}), 404
+    if data.get("clear"):
+        chat_store.clear(sc)
+        return jsonify({"messages": []})
+    return jsonify({"messages": chat_store.load(sc)})
+
+
 # ---------------------------------------------------------------------------
 # Talk to your model — grounded chat over the archive + stored results
 # ---------------------------------------------------------------------------
@@ -1114,7 +1177,8 @@ def api_chat():
         reply = engine.chat_about_model(fskx, messages, _cfg(), run_ids=run_ids)
     except Exception as exc:  # noqa: BLE001
         return jsonify({"error": str(exc)}), 500
-    return jsonify({"reply": reply})
+    _save_chat({"fskx": fskx, "run_ids": run_ids}, messages, reply)
+    return _chat_reply(messages, reply)
 
 
 @app.route("/api/pipeline-chat", methods=["POST"])
@@ -1143,7 +1207,8 @@ def api_pipeline_chat():
         reply = engine.chat_about_pipeline(items, messages, _cfg(), wiring=wiring)
     except Exception as exc:  # noqa: BLE001
         return jsonify({"error": str(exc)}), 500
-    return jsonify({"reply": reply})
+    _save_chat({"items": items}, messages, reply)
+    return _chat_reply(messages, reply)
 
 
 # ---------------------------------------------------------------------------

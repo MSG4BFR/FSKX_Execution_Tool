@@ -19,6 +19,7 @@
 
     <div id="results" style="display:none">
       <div id="summary" class="statusline"></div>
+      <div id="notices"></div>
       <div id="warnings"></div>
       <div id="aifix" style="display:none" class="card">
         <strong>Environment problem</strong>
@@ -40,7 +41,7 @@
         <a class="btn secondary" href="{{ url_for('runs_page', fskx=job.fskx) }}">Run history &amp; compare</a>
       </p>
 
-      {% with fskx=job.fskx, chat_scope='the results of this run' %}
+      {% with fskx=job.fskx, chat_scope='the results of this run', chat_deferred=true %}
         {% include "_chat.html" %}
       {% endwith %}
     </div>
@@ -64,10 +65,17 @@
       // Scope the embedded chat to THIS run (falls back to all runs if there's no id,
       // e.g. a run that failed before any results were written).
       window.fskxChatRunIds = () => (d.run_id ? [d.run_id] : []);
+      document.dispatchEvent(new Event("fskx-chat-scope"));
       const summary = document.getElementById("summary");
       if (d.ok) summary.innerHTML = '<span class="ok">✓ Model finished successfully.</span>';
       else summary.innerHTML = '<span class="err">✗ The model did not complete. See the log below.</span>';
 
+      (d.notices || []).forEach(text => {
+        const box = document.createElement("div");
+        box.className = "warnbox";
+        box.textContent = "⚠ " + text;
+        document.getElementById("notices").appendChild(box);
+      });
       if (d.warnings && d.warnings.length) {
         document.getElementById("warnings").innerHTML =
           '<p class="warn">⚠ ' + d.warnings.length +
@@ -76,6 +84,13 @@
       if (!d.ok && d.can_ai_fix) {
         const box = document.getElementById("aifix");
         box.style.display = "block";
+        if ((d.missing_keys || []).length) {
+          const first = document.createElement("div");
+          first.className = "warn";
+          first.textContent = "Try entering " + d.missing_keys.join(", ") +
+            " first: the failure may simply be the missing value, not the environment.";
+          box.insertBefore(first, box.children[1]);
+        }
         document.getElementById("aifixBtn").href = "/ai/" + encodeURIComponent(d.fskx || "{{ job.fskx }}");
         {% if not api_key_set %}
         document.getElementById("aifixHint").textContent = "— configure {{ ai_label }} in Settings first.";

@@ -79,6 +79,7 @@
           <span class="pr-caret">▶</span>
         </summary>
         <div class="pr-body">
+          {% for n in run.notices %}<div class="warnbox">⚠ {{ n }}</div>{% endfor %}
           {% if it.joined %}
           <fieldset class="pr-inj">
             <legend>Joined inputs (flowed in from upstream)</legend>
