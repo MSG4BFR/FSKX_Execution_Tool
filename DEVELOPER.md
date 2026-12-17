@@ -511,6 +511,11 @@ These are real issues from building the tool. Keep them in mind before "simplify
 
 ## 7. Testing notes
 
+- Running the tests: CI runs every `tests/test_*.py` as its own script (`python tests/test_x.py`) with the
+  packages of `tests/requirements.txt`. The whole suite also runs in one process with
+  `pip install pytest && pytest tests`; `tests/conftest.py` then creates the shared work/models folders that
+  `engine` and `pipeline_store` read once at import. A test file that needs its own folders must use
+  `os.environ.get("FSKX_WORK_DIR") or tempfile.mkdtemp()` (see `tests/test_secret_mask.py`), not a bare `mkdtemp()`.
 - The Python path is validated end-to-end (egg model, parameter overrides → distinct
   correct maps, output capture, web flow).
 - The R path was validated by static review plus the shared resolver/parameter logic; the R

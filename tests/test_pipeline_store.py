@@ -11,8 +11,8 @@ import sys
 import tempfile
 
 # Point storage + models at throwaway dirs BEFORE importing the module.
-_WORK = tempfile.mkdtemp()
-_MODELS = tempfile.mkdtemp()
+_WORK = os.environ.get("FSKX_WORK_DIR") or tempfile.mkdtemp()  # set by tests/conftest.py under pytest
+_MODELS = os.environ.get("FSKX_MODELS_DIR") or tempfile.mkdtemp()
 os.environ["FSKX_WORK_DIR"] = _WORK
 os.environ["FSKX_MODELS_DIR"] = _MODELS
 

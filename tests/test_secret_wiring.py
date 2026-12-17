@@ -6,9 +6,11 @@ import sys
 import tempfile
 import zipfile
 
-WORK = tempfile.mkdtemp()
-MODELS = tempfile.mkdtemp()
-os.environ.update(FSKX_WORK_DIR=WORK, FSKX_MODELS_DIR=MODELS, FSKX_ENV_LOGS=WORK)
+# `pytest tests` (tests/conftest.py) has already set the folders; a script run makes its own.
+WORK = os.environ.get("FSKX_WORK_DIR") or tempfile.mkdtemp()
+MODELS = os.environ.get("FSKX_MODELS_DIR") or tempfile.mkdtemp()
+os.environ.update(FSKX_WORK_DIR=WORK, FSKX_MODELS_DIR=MODELS)
+os.environ.setdefault("FSKX_ENV_LOGS", WORK)
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
 import engine  # noqa: E402
