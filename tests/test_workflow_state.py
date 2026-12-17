@@ -10,7 +10,7 @@ import os
 import sys
 import tempfile
 
-os.environ["FSKX_WORK_DIR"] = tempfile.mkdtemp()
+os.environ["FSKX_WORK_DIR"] = os.environ.get("FSKX_WORK_DIR") or tempfile.mkdtemp()  # set by tests/conftest.py under pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "app"))

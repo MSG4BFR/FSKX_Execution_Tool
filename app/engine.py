@@ -69,6 +69,21 @@ def _extract_lock(base):
         return lk
 
 
+# A run works inside the model's single work directory (extraction, parameter script, outputs), so two
+# runs of the SAME model at once overwrite each other ("no model script could be located"). Runs of one model
+# therefore wait for each other; runs of different models are independent. Not the extract lock: execute()
+# calls extract_model(), which takes that one.
+_RUN_LOCKS = {}
+
+
+def _run_lock(base):
+    with _EXTRACT_LOCKS_GUARD:
+        lk = _RUN_LOCKS.get(base)
+        if lk is None:
+            lk = _RUN_LOCKS[base] = threading.Lock()
+        return lk
+
+
 def extract_model(fskx_name, reuse=False):
     """Extract an archive into its work dir and return that dir. Serialised per model so
     concurrent requests for the same model can't collide. With ``reuse=True`` an existing,
@@ -627,6 +642,19 @@ def list_runs(fskx_name):
     return runs
 
 
+def _new_run_id(base):
+    """A run id that no stored run of this model has: the time to the second, plus ``_2``, ``_3`` … when a
+    run of the same model finished in the same second (fast models do). Runs of one model are serialised
+    (``_run_lock``), so checking the folder is enough."""
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    root = os.path.join(WORK_DIR, "_results", base)
+    run_id, n = stamp, 1
+    while os.path.exists(os.path.join(root, run_id)):
+        n += 1
+        run_id = f"{stamp}_{n}"
+    return run_id
+
+
 def run_dir(fskx_name, run_id):
     """Resolve a run folder, guarding against path traversal in run_id."""
     base_dir = model_results_dir(fskx_name)
@@ -648,6 +676,19 @@ def run_file_path(fskx_name, run_id, name):
 
 
 def execute(fskx_name, scenario_name, submitted_values, progress=None, injections=None):
+    """Run a model; runs of the same model are taken one after the other (see ``_run_lock``)."""
+    lock = _run_lock(_model_base(fskx_name))
+    if not lock.acquire(blocking=False):
+        if progress:
+            progress("Waiting for another run of this model to finish…")
+        lock.acquire()
+    try:
+        return _execute(fskx_name, scenario_name, submitted_values, progress, injections)
+    finally:
+        lock.release()
+
+
+def _execute(fskx_name, scenario_name, submitted_values, progress=None, injections=None):
     """
     Full pipeline for one run. `progress` is an optional callable(str) for status
     updates. Returns a result dict consumed by the web UI.
@@ -755,7 +796,7 @@ def execute(fskx_name, scenario_name, submitted_values, progress=None, injection
     # Environment is ready (micromamba env, AI image, or direct interpreter).
     state.mark_prepared(fskx_name)
 
-    run_id = time.strftime("%Y%m%d_%H%M%S")
+    run_id = _new_run_id(os.path.splitext(fskx_name)[0])
     outdir = os.path.join(WORK_DIR, "_results", os.path.splitext(fskx_name)[0], run_id)
     note("Running the model…")
     # The parameter script holds the real credentials, and the model may copy them into

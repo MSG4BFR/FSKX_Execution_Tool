@@ -12,7 +12,7 @@ import tempfile
 import time
 
 # Point storage at a throwaway dir BEFORE importing the module.
-_WORK = tempfile.mkdtemp()
+_WORK = os.environ.get("FSKX_WORK_DIR") or tempfile.mkdtemp()  # set by tests/conftest.py under pytest
 os.environ["FSKX_WORK_DIR"] = _WORK
 
 HERE = os.path.dirname(os.path.abspath(__file__))
