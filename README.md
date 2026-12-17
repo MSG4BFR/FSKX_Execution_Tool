@@ -174,6 +174,19 @@ to write a tailored Docker setup for that model. To use it:
 If a build fails, read the log and click Generate again; it learns from the error and
 tries a corrected version.
 
+## For programs (JSON API)
+
+Other programs, such as the FSKX chatbot, can use the tool without its pages. Keep the port on localhost: anyone who
+can reach it can run your downloaded models.
+
+- `GET /api/v1/models` lists the local models: `[{"fskx": "name__84a1aaa7.fskx", "id8": "84a1aaa7"}]` (`id8` is the
+  first 8 characters of the RAKIP model id, from the file name of a repository download).
+- `POST /api/v1/run` with `{"model_id": "<RAKIP id>" or "fskx": "<file name>", "parameters": {"T": "8"}, "scenario": "…"}`
+  starts a run and answers `202 {"job_id": "…"}`. Only the parameters you give are changed; 404 if the model is not
+  downloaded, 400 for a parameter the model does not have.
+- `GET /api/status/<job_id>` is the status (`running`, `done`, `error`) with the plots and files of the run, and
+  `GET /result/<job_id>/file/<name>` serves a file (`results.json` holds the model's variables).
+
 ## Where your files live
 
 - **Models:** the `fskx_models` folder inside this directory by default (or whatever

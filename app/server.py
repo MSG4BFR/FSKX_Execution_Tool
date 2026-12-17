@@ -13,6 +13,7 @@ Also provides:
 
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -285,6 +286,54 @@ def run():
     threading.Thread(target=_run_job, args=(job_id, fskx, scenario, values),
                      daemon=True).start()
     return redirect(url_for("run_page", job_id=job_id))
+
+
+# ---------------------------------------------------------------------------
+# JSON API for programs (the FSKX chatbot): list the local models, start a run.
+# Status and files of a run are the existing /api/status/<job_id> and
+# /result/<job_id>/file/<name>. Same trust as the form: whoever reaches the port may run
+# the downloaded models, so keep it on localhost.
+# ---------------------------------------------------------------------------
+
+@app.route("/api/v1/models")
+def api_v1_models():
+    """The local .fskx files, each with the 8-character id prefix of its RAKIP model id (from
+    the `name__<id8>.fskx` filename the repository download uses), or null."""
+    out = []
+    for fskx in engine.list_models():
+        m = re.search(r"__([0-9a-f]{8})\.fskx$", fskx, re.I)
+        out.append({"fskx": fskx, "id8": m.group(1).lower() if m else None})
+    return jsonify(out)
+
+
+@app.route("/api/v1/run", methods=["POST"])
+def api_v1_run():
+    """Start a run from JSON: {"model_id" or "fskx", "parameters": {id: value}, "scenario"?}.
+
+    Answers 202 {"job_id"}; 404 if the model is not downloaded, 400 for a bad body or a
+    parameter the model does not have."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(error="JSON object expected"), 400
+    fskx = body.get("fskx") or repo.downloaded_filename(body.get("model_id"))
+    if not fskx or fskx not in engine.list_models():
+        return jsonify(error="model not found: download it first (RAKIP model id or file name)"), 404
+    params = body.get("parameters") or {}
+    if not isinstance(params, dict):
+        return jsonify(error="parameters must be an object"), 400
+    scenario = body.get("scenario") or None
+    info = engine.model_info(fskx)
+    fields = (engine.fields_for_scenario(fskx, scenario)
+              if scenario and scenario in info["scenarios"] else info["fields"])
+    unknown = sorted(set(map(str, params)) - {f["id"] for f in fields})
+    if unknown:
+        return jsonify(error="not parameters of this model: " + ", ".join(unknown)), 400
+    values = {str(k): str(v) for k, v in params.items()}
+    job_id = _new_job("run")
+    _set(job_id, fskx=fskx)
+    threading.Thread(target=_run_job, args=(job_id, fskx, scenario, values),
+                     daemon=True).start()
+    return jsonify(job_id=job_id), 202
 
 
 @app.route("/run/<job_id>")
