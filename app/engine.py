@@ -69,6 +69,21 @@ def _extract_lock(base):
         return lk
 
 
+# A run works inside the model's single work directory (extraction, parameter script, outputs), so two
+# runs of the SAME model at once overwrite each other ("no model script could be located"). Runs of one model
+# therefore wait for each other; runs of different models are independent. Not the extract lock: execute()
+# calls extract_model(), which takes that one.
+_RUN_LOCKS = {}
+
+
+def _run_lock(base):
+    with _EXTRACT_LOCKS_GUARD:
+        lk = _RUN_LOCKS.get(base)
+        if lk is None:
+            lk = _RUN_LOCKS[base] = threading.Lock()
+        return lk
+
+
 def extract_model(fskx_name, reuse=False):
     """Extract an archive into its work dir and return that dir. Serialised per model so
     concurrent requests for the same model can't collide. With ``reuse=True`` an existing,
@@ -648,6 +663,19 @@ def run_file_path(fskx_name, run_id, name):
 
 
 def execute(fskx_name, scenario_name, submitted_values, progress=None, injections=None):
+    """Run a model; runs of the same model are taken one after the other (see ``_run_lock``)."""
+    lock = _run_lock(_model_base(fskx_name))
+    if not lock.acquire(blocking=False):
+        if progress:
+            progress("Waiting for another run of this model to finish…")
+        lock.acquire()
+    try:
+        return _execute(fskx_name, scenario_name, submitted_values, progress, injections)
+    finally:
+        lock.release()
+
+
+def _execute(fskx_name, scenario_name, submitted_values, progress=None, injections=None):
     """
     Full pipeline for one run. `progress` is an optional callable(str) for status
     updates. Returns a result dict consumed by the web UI.
