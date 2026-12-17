@@ -85,3 +85,18 @@ class RunLockTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RunIdTests(unittest.TestCase):
+    def test_runs_in_the_same_second_get_different_ids(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, patch.object(engine, 'WORK_DIR', tmp), \
+                patch.object(engine.time, 'strftime', return_value='20261217_130137'):
+            ids = []
+            for _ in range(3):
+                run_id = engine._new_run_id('model__84a1aaa7')
+                os.makedirs(os.path.join(tmp, '_results', 'model__84a1aaa7', run_id))
+                ids.append(run_id)
+        self.assertEqual(ids, ['20261217_130137', '20261217_130137_2', '20261217_130137_3'])
+        self.assertEqual(sorted(ids), ids)  # the run history lists newest first by sorting the names

@@ -642,6 +642,19 @@ def list_runs(fskx_name):
     return runs
 
 
+def _new_run_id(base):
+    """A run id that no stored run of this model has: the time to the second, plus ``_2``, ``_3`` … when a
+    run of the same model finished in the same second (fast models do). Runs of one model are serialised
+    (``_run_lock``), so checking the folder is enough."""
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    root = os.path.join(WORK_DIR, "_results", base)
+    run_id, n = stamp, 1
+    while os.path.exists(os.path.join(root, run_id)):
+        n += 1
+        run_id = f"{stamp}_{n}"
+    return run_id
+
+
 def run_dir(fskx_name, run_id):
     """Resolve a run folder, guarding against path traversal in run_id."""
     base_dir = model_results_dir(fskx_name)
@@ -783,7 +796,7 @@ def _execute(fskx_name, scenario_name, submitted_values, progress=None, injectio
     # Environment is ready (micromamba env, AI image, or direct interpreter).
     state.mark_prepared(fskx_name)
 
-    run_id = time.strftime("%Y%m%d_%H%M%S")
+    run_id = _new_run_id(os.path.splitext(fskx_name)[0])
     outdir = os.path.join(WORK_DIR, "_results", os.path.splitext(fskx_name)[0], run_id)
     note("Running the model…")
     # The parameter script holds the real credentials, and the model may copy them into
